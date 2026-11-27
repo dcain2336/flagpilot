@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<!-- FlagPilot demo page: one self-contained HTML file, no external dependencies. -->
+<!-- It talks to the FlagPilot server API: plan, approve, apply, kill-switch, -->
+<!-- visit, signup, simulate, results, audit. Open http://127.0.0.1:8765/ to use it. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Make the page usable on a phone as well as a desktop. -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlagPilot — AI agent for Flagsmith experiments</title>
+<style>
+  /* Page-wide defaults: a clean sans-serif font and a light background. */
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0;
+         background: #f4f6f8; color: #1a2330; }
+  /* The header bar: dark blue with the FlagPilot name and mode badge. */
+  header { background: #14213d; color: #fff; padding: 18px 24px; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 4px 0 0; opacity: 0.85; }
+  /* The mode badge shows MOCK or LIVE so the demo is honest about its backend. */
+  #modeBadge { display: inline-block; background: #fca311; color: #14213d;
+               font-weight: 700; font-size: 12px; padding: 2px 8px; border-radius: 999px;
+               margin-left: 8px; vertical-align: middle; }
+  /* The main column: centred, with a comfortable maximum width. */
+  main { max-width: 900px; margin: 0 auto; padding: 20px; }
+  /* Each step is a white card with a soft shadow. */
+  section { background: #fff; border-radius: 10px; padding: 18px 20px;
+            margin-bottom: 16px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+  section h2 { margin: 0 0 10px; font-size: 18px; }
+  section h2 .step { color: #fca311; }
+  /* Text inputs and textareas stretch to the card width. */
+  input[type=text], textarea { width: 100%; box-sizing: border-box; padding: 10px;
+    border: 1px solid #c9d2dc; border-radius: 6px; font-size: 15px; }
+  /* Buttons: dark blue by default, with a clear hover state. */
+  button { background: #14213d; color: #fff; border: none; border-radius: 6px;
+           padding: 10px 16px; font-size: 15px; cursor: pointer; margin: 6px 6px 0 0; }
+  button:hover { background: #1f325e; }
+  /* The approve button is green: it is the human saying yes. */
+  button.approve { background: #1e7d32; }
+  button.approve:hover { background: #2a9d44; }
+  /* The kill-switch button is red: it is the emergency rollback. */
+  button.kill { background: #b3261e; }
+  button.kill:hover { background: #d32f2f; }
+  /* Disabled buttons look greyed out so the flow order is obvious. */
+  button:disabled { background: #9aa7b4; cursor: not-allowed; }
+  /* The plan card: a bordered box that appears once a plan is drafted. */
+  .plan { border: 2px solid #fca311; border-radius: 8px; padding: 12px 14px;
+          background: #fff8e6; margin-top: 12px; }
+  .plan h3 { margin: 0 0 6px; }
+  /* Key-value rows inside the plan card. */
+  .kv { margin: 4px 0; }
+  .kv b { display: inline-block; min-width: 130px; }
+  /* The two demo variants sit side by side on wide screens. */
+  .variants { display: flex; gap: 14px; flex-wrap: wrap; }
+  .variant { flex: 1; min-width: 260px; border: 1px solid #c9d2dc; border-radius: 8px;
+             padding: 14px; background: #fafbfc; }
+  .variant h3 { margin-top: 0; }
+  /* The signup button inside each demo variant is the conversion event. */
+  .variant button.signup { background: #1e7d32; width: 100%; }
+  /* Result bars: a simple horizontal bar per variant. */
+  .bar-row { margin: 8px 0; }
+  .bar-row .label { font-weight: 600; }
+  .bar { height: 18px; background: #e3e9ef; border-radius: 4px; overflow: hidden; }
+  .bar > div { height: 100%; background: #14213d; }
+  .bar.treatment > div { background: #1e7d32; }
+  /* The win-probability headline is large so the video can show it clearly. */
+  .big { font-size: 30px; font-weight: 800; margin: 6px 0; }
+  /* The audit log is a monospace list, newest last. */
+  #auditList { font-family: ui-monospace, monospace; font-size: 13px;
+               max-height: 260px; overflow-y: auto; background: #f8f9fa;
+               border: 1px solid #e3e9ef; border-radius: 6px; padding: 10px; }
+  #auditList div { padding: 2px 0; border-bottom: 1px solid #eef1f4; }
+  /* Small muted text for hints and footnotes. */
+  .muted { color: #5b6b7a; font-size: 13px; }
+  /* The status line at the top of the page. */
+  #statusLine { font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <!-- The page title and a short tagline. -->
+  <h1>FlagPilot <span id="modeBadge">…</span></h1>
+  <p>An AI agent that drafts Flagsmith experiments from plain English — and never changes a flag until a human approves.</p>
+</header>
+<main>
+  <!-- A one-line status summary, refreshed on every load and action. -->
+  <p id="statusLine">Loading status…</p>
+
+  <!-- Step 1: type the experiment question in plain English. -->
+  <section>
+    <h2><span class="step">1.</span> Ask for an experiment</h2>
+    <p class="muted">Example: “Test whether the new onboarding flow beats the old one for sign-ups.”</p>
+    <textarea id="prompt" rows="2">Test whether the new onboarding flow beats the old one for sign-ups.</textarea>
+    <br>
+    <button id="planBtn" onclick="draftPlan()">Draft experiment plan</button>
+    <!-- The drafted plan appears here, with its Approve and Apply buttons. -->
+    <div id="planBox"></div>
+  </section>
+
+  <!-- Step 2: the demo product — two onboarding variants behind the flag. -->
+  <section>
+    <h2><span class="step">2.</span> The demo product — “Northstar Notes” sign-up</h2>
+    <p class="muted">Each visitor is assigned a variant by the flag. Click “Visit as a new user” to see your variant, then “Sign up” to record a conversion.</p>
+    <div class="variants">
+      <!-- The control variant: the current 3-step onboarding. -->
+      <div class="variant" id="variantControl">
+        <h3>Control — 3-step onboarding</h3>
+        <p>Step 1: email &amp; password. Step 2: pick a plan. Step 3: confirm.</p>
+        <button class="signup" onclick="signup('control')">Sign up (control)</button>
+      </div>
+      <!-- The treatment variant: the new 1-click onboarding. -->
+      <div class="variant" id="variantTreatment">
+        <h3>Treatment — 1-click onboarding</h3>
+        <p>One click with your account, then straight into the app. No forms.</p>
+        <button class="signup" onclick="signup('treatment')">Sign up (treatment)</button>
+      </div>
+    </div>
+    <p style="margin-top:12px">
+      <button onclick="visit()">Visit as a new user</button>
+      <span id="visitResult" class="muted"></span>
+    </p>
+  </section>
+
+  <!-- Step 3: generate traffic and read the Bayesian results. -->
+  <section>
+    <h2><span class="step">3.</span> Results — Bayesian win probability</h2>
+    <p class="muted">Simulate visitors to see results in seconds, or send real traffic through the demo above. Treatment is assumed to convert at 14% vs control at 10% in the simulator — change the rates to test other stories.</p>
+    <label>Visitors <input type="text" id="simCount" value="200" style="width:70px"></label>
+    <label>Control rate <input type="text" id="simControl" value="0.10" style="width:70px"></label>
+    <label>Treatment rate <input type="text" id="simTreatment" value="0.14" style="width:70px"></label>
+    <button onclick="simulate()">Simulate visitors</button>
+    <button class="kill" onclick="killSwitch()">Kill-switch: roll back to control</button>
+    <!-- The live results render here. -->
+    <div id="resultsBox"><p class="muted">No experiment running yet. Draft a plan, approve it, apply it, then simulate.</p></div>
+  </section>
+
+  <!-- Step 4: the audit log — every proposed and applied change, in order. -->
+  <section>
+    <h2><span class="step">4.</span> Audit log</h2>
+    <p class="muted">Every proposal, approval, apply, conversion and rollback is recorded here and in <code>state/audit.jsonl</code>.</p>
+    <button onclick="refreshAll()">Refresh audit log</button>
+    <div id="auditList"><p class="muted">Loading…</p></div>
+  </section>
+
+  <p class="muted">FlagPilot — Track 02, Toggle Wars (WeMakeDevs × Flagsmith), Nov 26–29, 2026. Built by ARC. Mock mode runs fully offline; set FLAGSMITH_API_KEY to run against live Flagsmith Cloud.</p>
+</main>
+<script>
+// ---- Small helpers -------------------------------------------------------
+// Send a JSON POST to the server and return the parsed reply.
+async function post(path, body) {
+  // Fetch the path with a JSON body.
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  // Parse the reply as JSON, even for error statuses.
+  return res.json();
+}
+
+// Send a JSON GET to the server and return the parsed reply.
+async function get(path) {
+  // Fetch the path and parse the reply as JSON.
+  const res = await fetch(path);
+  return res.json();
+}
+
+// Escape text before inserting it into the page, so plan text cannot break the HTML.
+function esc(s) {
+  // Use a temporary element to escape HTML special characters safely.
+  const d = document.createElement("div");
+  d.textContent = String(s == null ? "" : s);
+  return d.innerHTML;
+}
+
+// ---- Status and refresh --------------------------------------------------
+// The currently pending plan id, kept so Approve and Apply target the right plan.
+let currentPlanId = null;
+
+// Refresh the status line, results, and audit log from the server.
+async function refreshAll() {
+  // Fetch the status, results, and audit log in parallel.
+  const [status, results, audit] = await Promise.all([
+    get("/api/status"), get("/api/results"), get("/api/audit"),
+  ]);
+  // Show the mode badge: MOCK means offline simulation, LIVE means real Flagsmith.
+  document.getElementById("modeBadge").textContent = status.mode.toUpperCase() + " MODE";
+  // Build the one-line status summary.
+  const exp = status.experiment;
+  const pending = status.pending_plan;
+  let line = "Mode: " + status.mode + ". ";
+  line += exp ? ("Experiment '" + esc(exp.flag_name) + "' is " + exp.status + ". ")
+              : "No experiment running. ";
+  line += pending ? ("Plan '" + esc(pending.flag_name) + "' awaits approval. ")
+                  : "No plan pending. ";
+  line += status.audit_entries + " audit entries.";
+  document.getElementById("statusLine").textContent = line;
+  // Render the results box.
+  renderResults(results);
+  // Render the audit log, newest last.
+  const list = document.getElementById("auditList");
+  if (audit.entries && audit.entries.length) {
+    list.innerHTML = audit.entries.map(e =>
+      "<div>" + esc(e.ts) + " · <b>" + esc(e.actor) + "</b> · " + esc(e.action) +
+      " · " + esc(JSON.stringify(e.detail)) + "</div>").join("");
+  } else {
+    list.innerHTML = "<p class='muted'>No audit entries yet.</p>";
+  }
+  // If a plan is pending, keep its id so Approve still works after a refresh.
+  if (pending) currentPlanId = pending.plan_id;
+}
+
+// Render the results summary: per-variant bars plus the win probability.
+function renderResults(results) {
+  const box = document.getElementById("resultsBox");
+  // No experiment yet: show the hint text.
+  if (!results || !results.variants) {
+    box.innerHTML = "<p class='muted'>No experiment running yet. Draft a plan, approve it, apply it, then simulate.</p>";
+    return;
+  }
+  // Build one bar row per variant.
+  let html = "";
+  for (const key of Object.keys(results.variants)) {
+    const v = results.variants[key];
+    // The bar width is the conversion rate as a percentage.
+    const pct = Math.round(v.rate * 1000) / 10;
+    html += "<div class='bar-row'><span class='label'>" + esc(key) + "</span> — " +
+      v.conversions + " / " + v.exposures + " signed up (" + pct + "%, 95% CI " +
+      (Math.round(v.ci_low * 1000) / 10) + "–" + (Math.round(v.ci_high * 1000) / 10) + "%)" +
+      "<div class='bar " + esc(key) + "'><div style='width:" + Math.min(100, pct * 5) + "%'></div></div></div>";
+  }
+  // Show the headline win probability and expected lift.
+  const winPct = Math.round(results.treatment_win_probability * 1000) / 10;
+  const liftPct = Math.round(results.treatment_expected_lift * 1000) / 10;
+  html += "<p class='big'>Treatment win probability: " + winPct + "%</p>";
+  html += "<p>Expected lift over control: " + liftPct + "% &nbsp;·&nbsp; Metric: " +
+    esc(results.metric.name) + " &nbsp;·&nbsp; Status: " + esc(results.status) + "</p>";
+  box.innerHTML = html;
+}
+
+// ---- Step 1: draft, approve, apply ---------------------------------------
+// Ask the agent to draft a plan from the prompt box.
+async function draftPlan() {
+  const prompt = document.getElementById("prompt").value;
+  const reply = await post("/api/plan", { prompt });
+  // The server returns an error when the prompt is empty.
+  if (reply.error) { alert(reply.error); return; }
+  // Remember the plan id for the Approve and Apply buttons.
+  currentPlanId = reply.plan.plan_id;
+  // Render the plan card with its details and the two gate buttons.
+  const p = reply.plan;
+  document.getElementById("planBox").innerHTML =
+    "<div class='plan'><h3>Draft plan — awaiting human approval</h3>" +
+    "<div class='kv'><b>Question</b> " + esc(p.question) + "</div>" +
+    "<div class='kv'><b>Hypothesis</b> " + esc(p.hypothesis) + "</div>" +
+    "<div class='kv'><b>Flag</b> " + esc(p.flag_name) + " — " + esc(p.flag_description) + "</div>" +
+    "<div class='kv'><b>Variants</b> " + p.variants.map(v => esc(v.key) + " (" + v.weight + "%)").join(", ") + "</div>" +
+    "<div class='kv'><b>Metric</b> " + esc(p.metric.name) + " — " + esc(p.metric.description) + "</div>" +
+    "<div class='kv'><b>Risks</b><ul>" + p.risks.map(r => "<li>" + esc(r) + "</li>").join("") + "</ul></div>" +
+    "<button class='approve' onclick='approvePlan()'>Approve this plan</button>" +
+    "<button onclick='applyPlan()'>Apply (creates the flag)</button>" +
+    "<p class='muted'>Apply is blocked until a human approves. Nothing changes in Flagsmith before approval.</p></div>";
+  // Refresh the status line and audit log to show the proposal.
+  refreshAll();
+}
+
+// Record the human's approval of the pending plan.
+async function approvePlan() {
+  const reply = await post("/api/approve", { plan_id: currentPlanId, approver: "human" });
+  // The server returns an error when there is nothing pending to approve.
+  if (reply.error) { alert(reply.error); return; }
+  alert("Plan approved. You can now apply it.");
+  refreshAll();
+}
+
+// Apply the approved plan: create the flag and start the experiment.
+async function applyPlan() {
+  const reply = await post("/api/apply", { plan_id: currentPlanId });
+  // The server returns 403 when the plan was never approved — the gate working.
+  if (reply.error) { alert("Blocked: " + reply.error); return; }
+  alert("Experiment is live: flag '" + reply.experiment.flag_name + "' created.");
+  refreshAll();
+}
+
+// ---- Step 2: visit and sign up -------------------------------------------
+// Visit as a new user: the server assigns a variant and records the exposure.
+async function visit() {
+  // Give this visitor a random identity, like a real browser session id.
+  const identity = "visitor-" + Math.floor(Math.random() * 1000000);
+  const reply = await post("/api/visit", { identity });
+  // Show which variant this visitor sees.
+  document.getElementById("visitResult").textContent =
+    "You are visitor " + identity + " → variant: " + reply.variant + ". Use the matching Sign up button below.";
+  refreshAll();
+}
+
+// Record a conversion (sign-up) for one variant.
+async function signup(variant) {
+  const reply = await post("/api/signup", { variant });
+  // Tell the user whether the conversion was recorded.
+  if (reply.recorded) alert("Sign-up recorded for variant: " + variant);
+  else alert("No experiment running — draft, approve and apply a plan first.");
+  refreshAll();
+}
+
+// ---- Step 3: simulate and kill-switch -------------------------------------
+// Generate fake visitors so results appear within seconds.
+async function simulate() {
+  const count = parseInt(document.getElementById("simCount").value, 10) || 200;
+  const control_rate = parseFloat(document.getElementById("simControl").value) || 0.10;
+  const treatment_rate = parseFloat(document.getElementById("simTreatment").value) || 0.14;
+  const reply = await post("/api/simulate", { count, control_rate, treatment_rate });
+  // The server returns a message when no experiment is running.
+  if (reply.message) { alert(reply.message); return; }
+  renderResults(reply);
+  refreshAll();
+}
+
+// Pull the kill-switch: roll every visitor back to control at once.
+async function killSwitch() {
+  // Ask for confirmation first: this ends the experiment.
+  if (!confirm("Roll back to control for every visitor? This ends the experiment.")) return;
+  const reply = await post("/api/killswitch", { actor: "human" });
+  // The server returns an error when there is no live experiment.
+  if (reply.error) { alert(reply.error); return; }
+  alert("Rolled back: all traffic is now on control.");
+  refreshAll();
+}
+
+// Load the status, results, and audit log as soon as the page opens.
+refreshAll();
+</script>
+</body>
+</html>
